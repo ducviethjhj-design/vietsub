@@ -1,0 +1,86 @@
+DANH SÁCH LỖI ĐÃ TÌM RA VÀ ĐÃ SỬA
+==================================
+
+A. LỖI LÀM KHÔNG BUILD ĐƯỢC / BUILD RA GÓI KHÔNG DÙNG ĐƯỢC
+--------------------------------------------------------
+1. Thiếu thư mục .github  →  tab Actions KHÔNG có workflow nào, nên "build bằng GitHub"
+   thực tế không chạy được (bản anh gửi không có file workflow).
+   → Đã thêm: .github/workflows/build-windows.yml (bấm Run workflow là ra .exe).
+
+2. build_exe.bat gọi "tools\tai_model.py" nhưng FILE NÀY KHÔNG CÓ trong gói.
+   → Build chạy tới bước cuối là lỗi "không tìm thấy file", và gói .exe không có model.
+   → Đã viết mới tools/tai_model.py.
+
+3. requirements.txt để trôi nổi "g4f[api]", "faster-whisper" không ghim phiên bản.
+   Cài hôm nay ra bản khác hôm qua là đổi cả tên model lẫn API → build lúc được lúc không.
+   → Đã ghim: g4f[api]==9.2.8, faster-whisper==1.2.1, ctranslate2==4.9.4,
+     customtkinter==5.2.2, tkinterdnd2==0.4.2 (+ khoảng an toàn cho av/onnxruntime/requests).
+
+4. VietsubTool.spec gọi MERGE(...) như một câu lệnh rời (không truyền vào COLLECT)
+   → hoàn toàn vô tác dụng, chỉ làm gói phình ra (2 bản exe chở 2 bộ thư viện giống nhau),
+   dễ vượt hạn mức tải artifact của GitHub.
+   → Đã bỏ MERGE, giữ COLLECT 2 exe chung 1 thư mục _internal.
+
+5. Thiếu hiddenimport động của uvicorn / anyio.
+   → g4f_server.exe mở lên là chết ngay (ImportError uvicorn.loops.auto), trong khi
+   VietsubTool.exe vẫn mở được → nhìn như "app hỏng, không dịch được".
+   → Đã khai báo đủ trong spec + thêm bước CI thật sự bật g4f_server.exe để kiểm tra.
+
+6. Không có model Whisper trong gói và spec không đóng thư mục models/.
+   → Máy không có mạng (hoặc HuggingFace bị chặn) là app báo lỗi ngay khi bắt đầu.
+   → Spec giờ tự đóng models/ nếu có; workflow tải model trước khi build.
+
+7. build_exe.bat / chay.bat dùng "py -3" → có thể trúng Python 3.13, mà
+   ctranslate2/onnxruntime chưa có wheel cho 3.13 → pip cài lỗi giữa chừng.
+   → Ưu tiên py -3.11, workflow ghim Python 3.11.
+
+B. LỖI LÀM APP MỞ LÊN MÀ KHÔNG DÙNG ĐƯỢC (hỏng phần dịch)
+--------------------------------------------------------
+8. [NẶNG NHẤT] Danh sách model hardcode: gpt-4o, gpt-4o-mini, gemini-2.5-flash...
+   Bản g4f hiện tại KHÔNG còn các tên này. Gọi thử model "gpt-4o" trả về
+   {"error": {"message": "Request execution failed"}} → dịch 0 câu, thử lại 10 lần
+   rồi báo lỗi. Đây chính là cảm giác "app hỏng".
+   → App giờ tự GET /v1/models của g4f rồi nạp danh sách thật vào ô Model
+     (bản hiện tại trả 193 model, có "auto"). Model mặc định = auto.
+
+9. Khi 1 model trả rỗng/lỗi, code cũ thử lại đúng model đó 10 lần.
+   → Giờ tự đổi sang model khác trong danh sách sau mỗi lần thất bại (đã test chạy đúng).
+
+10. g4f luôn bind cứng cổng 8080; cổng bận (Docker cũ, app khác) là app báo
+    "g4f tự tắt" dù chẳng có gì hỏng.
+    → Tự dò cổng trống, kiểm tra /v1/models trả JSON thật thay vì chỉ xem status code.
+
+11. [ĐÃ KIỂM CHỨNG BẰNG TEST THẬT] faster-whisper 1.2.1 + av 19.x = crash ngay khi
+    bắt đầu bóc thoại: TypeError: open() got an unexpected keyword argument 'metadata_errors'.
+    requirements cũ để "av" trôi nổi nên máy cài av 19 là hỏng, mà lỗi này xảy ra sau khi
+    bấm Bắt đầu nên rất giống "app tự nhiên hỏng".
+    → Đã ghim av==17.0.0 (đã thử 15/16/17 chạy được, 14 và 19 đều lỗi).
+    → Đã chạy thử thật: bóc thoại file wav 3 giây OK, tiến độ và log thiết bị hiện đúng.
+
+12. App không hiện đang chạy GPU hay CPU → không biết GPU có ăn không.
+    → Thêm ô chọn thiết bị + nút "Kiểm tra GPU" + dòng log "Thiết bị bóc thoại: GPU/CPU".
+
+C. GPU — VÌ SAO TRƯỚC ĐÂY TICK GPU MÀ VẪN CHẠY CPU
+--------------------------------------------------
+13. ctranslate2 bản Windows CÓ sẵn CUDA, nhưng lúc chạy nó cần:
+    cublas64_12.dll, cublasLt64_12.dll (cuBLAS 12) và cudnn64_9.dll + các cudnn_*64_9.dll (cuDNN 9).
+    Máy chỉ có driver NVIDIA thì KHÔNG có mấy file này → WhisperModel(device="cuda")
+    ném lỗi, code cũ lặng lẽ lùi CPU. Tick GPU mà tốc độ y như cũ là vì vậy.
+    → Đã thêm: cuda_setup.py tự nạp DLL từ cuda_libs/ (và nvidia/*/bin nếu có),
+      tools/tai_cuda.py tải đúng bộ DLL đó (~1.1 GB) về cạnh app.
+    → Đã thêm: tự dò số GPU (ctranslate2.get_cuda_device_count) + đọc tên card từ driver;
+      thử float16 → int8_float16 → CPU; GPU chết giữa chừng (hết VRAM) vẫn tự lùi CPU.
+    → Mặc định giờ là "Tự động (GPU nếu có)"; compute_type float16 cho GPU.
+
+14. Tham số transcribe cũ dễ sinh câu lặp vô nghĩa (hallucination) ở đoạn không có thoại.
+    → Thêm condition_on_previous_text=False, temperature=[0,0.2,0.4],
+      compression_ratio_threshold=2.4, no_speech_threshold=0.6, beam_size=5.
+
+D. LƯU Ý KHI DÙNG
+-----------------
+- Artifact trên GitHub giữ 14 ngày (đã đặt), tải về giải nén ra ổ cứng rồi hãy chạy —
+  chạy trực tiếp trong file .zip là app không mở được (thiếu thư mục _internal).
+- Windows SmartScreen/Defender có thể chặn exe tự build (chưa ký số). Chọn "More info → Run anyway",
+  hoặc thêm thư mục vào loại trừ.
+- Muốn đổi cỡ model mặc định: build với whisper_size khác, hoặc chép tay thư mục model vào models/.
+- File settings.json lưu lựa chọn lần trước (kể cả API key nếu dùng API cá nhân) → đừng đưa lên GitHub.

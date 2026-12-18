@@ -1,0 +1,16 @@
+# Thư viện đóng gói.
+# ĐÃ GHIM PHIÊN BẢN: g4f đổi tên model/API liên tục, để "g4f[api]" trôi nổi
+# là build ra bản không dịch được (model cũ không còn tồn tại trên server).
+# Đổi phiên bản thì build lại rồi bấm thử 1 file ngắn trước khi dùng thật.
+
+customtkinter==5.2.2
+tkinterdnd2==0.4.2
+
+faster-whisper==1.2.1
+ctranslate2==4.9.4
+onnxruntime>=1.17,<2
+tokenizers>=0.13,<1
+av==17.0.0    # BẮT BUỘC 15<=av<19: av 19 bỏ tham số metadata_errors -> faster-whisper crash ngay khi bóc thoại
+
+requests>=2.31,<3
+g4f[api]==9.2.8

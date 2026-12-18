@@ -1,0 +1,88 @@
+VIETSUB TOOL — BẢN ĐÃ SỬA (build ra .exe + chạy GPU)
+====================================================
+
+Trong gói này:
+  vietsub_app.py        giao diện
+  vietsub_core.py       lõi: Whisper + dịch + tạo SRT
+  cuda_setup.py         MỚI: nạp DLL CUDA + dò GPU
+  g4f_server.py         tự bật g4f ở nền
+  VietsubTool.spec      cấu hình đóng gói
+  requirements.txt      đã GHIM phiên bản
+  build_exe.bat         build trên máy Windows
+  chay.bat              chạy từ source
+  tools/tai_model.py    MỚI: tải model Whisper
+  tools/tai_cuda.py     MỚI: tải thư viện CUDA cho GPU
+  .github/workflows/build-windows.yml   MỚI: build bằng GitHub
+  LOI_DA_SUA.txt        danh sách lỗi đã tìm và đã sửa
+
+
+=== CÁCH 1: BUILD BẰNG GITHUB (máy anh không cần cài gì) ===
+1. Tạo repo MỚI trên GitHub, để PUBLIC (repo private bị giới hạn dung lượng artifact).
+   Repo này không có thông tin riêng tư, build xong xóa được.
+2. Upload TOÀN BỘ nội dung thư mục này lên repo.
+   QUAN TRỌNG: phải có cả thư mục .github (thư mục ẩn). Bản cũ thiếu nó nên tab
+   Actions không có gì để bấm — đây là lý do "build bằng GitHub không được".
+   Cách chắc ăn: upload file .zip rồi giải nén bằng tay trong GitHub, hoặc dùng
+   GitHub Desktop / git push (git không bỏ sót thư mục .github).
+3. Tab Actions → "Build VietsubTool" → Run workflow.
+   - include_model: bật (mặc định) để đóng sẵn model Whisper small, chạy offline được.
+   - whisper_size: small (đổi sang medium/large-v3 nếu máy khỏe, gói nặng hơn).
+   - bundle_cuda: chỉ bật nếu muốn GPU dùng được ngay không cần tải thêm (gói +1.1GB).
+4. Chờ 15–30 phút. Workflow tự kiểm tra 3 thứ trước khi cho tải:
+   import thư viện OK / có g4f_server.exe / g4f_server.exe bật lên và trả /v1/models.
+   Bước nào đỏ thì log nói rõ lỗi ở đâu.
+5. Vào lần chạy xong → Artifacts → tải "VietsubTool" (zip, khoảng 0.8–1GB).
+6. GIẢI NÉN ra ổ cứng rồi mới bấm VietsubTool.exe.
+   Đừng bấm chạy trực tiếp trong file .zip — app sẽ không mở (thiếu thư mục _internal).
+   Artifact giữ 14 ngày, nhớ copy bản đã giải nén ra chỗ khác.
+
+
+=== CÁCH 2: BUILD TRÊN MÁY (cần Python 3.11 thật) ===
+Bấm build_exe.bat → ra dist\VietsubTool. Chép nguyên thư mục đó đi đâu cũng chạy.
+(Chạy chay.bat nếu chỉ muốn chạy từ source.)
+
+
+=== CHẠY BẰNG GPU ===
+Whisper chạy GPU nhanh hơn CPU nhiều lần, nhưng cần thư viện CUDA. Chọn 1 trong 3:
+
+(a) Máy đã cài CUDA 12 + cuDNN 9 (bản đầy đủ)  → mở app, chọn "Tự động (GPU nếu có)" là xong.
+(b) Chưa có gì: chạy 1 lần
+      python tools\tai_cuda.py
+    (hoặc: python tools\tai_cuda.py "D:\VietsubTool\cuda_libs" để tải thẳng cạnh app)
+    Tải ~1.1 GB DLL (cuBLAS 12 + cuDNN 9), xong mở lại app.
+(c) Lúc build trên GitHub: bật bundle_cuda = true → CUDA nằm luôn trong gói.
+
+Kiểm tra: trong app bấm "Kiểm tra GPU" — hiện tên card là ăn.
+Khi bắt đầu chạy, khung log ghi "Whisper đang chạy trên GPU", cuối job ghi
+"Thiết bị bóc thoại: GPU <tên card>".
+
+Điều kiện tối thiểu: card NVIDIA + driver mới (CUDA 12.2+, tức driver 535 trở lên).
+Card quá cũ / thiếu driver → app tự lùi CPU, không treo, không mất dữ liệu.
+Lần đầu chạy GPU chậm hơn vài giây (nạp model vào VRAM), sau đó mới nhanh.
+
+
+=== DÙNG APP ===
+Kéo thả file vào cửa sổ (hoặc Chọn file), chọn ngôn ngữ / thể loại / model, bấm Bắt đầu.
+File .srt lưu cạnh file gốc (tên_vietsub.srt).
+
+- Ô Model: app tự lấy danh sách model THẬT từ g4f khi bật. Mặc định "auto".
+  Model "auto" để g4f tự chọn; nếu dịch ra rỗng app tự đổi model khác.
+  (Bản cũ hardcode gpt-4o — tên này g4f không còn, nên dịch luôn lỗi.)
+- API cá nhân: chọn "API cá nhân" → OpenAI / Gemini / tự nhập endpoint + key.
+- ten_rieng.txt: bảng tên riêng, mỗi dòng gốc=dịch.
+- settings.json: nhớ lựa chọn lần trước (key lưu dạng chữ thường — đừng đưa lên GitHub).
+- g4f_server.log / loi.log: log khi cần soi lỗi.
+
+
+=== NẾU LỖI ===
+- "Thiếu file g4f_server.exe cạnh app" → giải nén chưa đủ, giải nén lại cả thư mục.
+- App không mở, chỉ nháy một cái → xem loi.log cạnh exe; hoặc do chạy trong file .zip,
+  hoặc Defender chặn (thêm thư mục vào loại trừ).
+- "Không bật được g4f" → mở g4f_server.log. Bản g4f nằm trong gói nên muốn cập nhật phải build lại;
+  hoặc chuyển sang "API cá nhân" (Gemini free key).
+- Dịch ra nhiều câu "[CHƯA DỊCH]" → API miễn phí đang bận; đổi model trong ô Model rồi chạy lại.
+  Có transcript lưu từ lần trước nên lần sau bỏ qua Whisper, chỉ dịch lại.
+- GPU không ăn → bấm "Kiểm tra GPU". Báo "Không thấy GPU" thì cài driver mới + chạy tools\tai_cuda.py.
+- Build trên GitHub đỏ → mở log bước đỏ, gửi em đúng dòng lỗi.
+
+Ghi chú: bản .exe chưa ký số nên SmartScreen có thể hỏi — chọn "More info → Run anyway".

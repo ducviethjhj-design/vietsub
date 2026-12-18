@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+.build/
+.venv/
+build/
+dist/
+models/
+cuda_libs/
+*.log
+settings.json
+*.spec.bak
