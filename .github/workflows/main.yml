@@ -1,0 +1,200 @@
+name: Build VietsubTool
+
+# Bam "Run workflow" la ra file .exe. Khong can cai gi tren may.
+# Workflow nay TU TAO cac file phu neu repo thieu (spec, cuda_setup, g4f_server...),
+# nen repo chi can 2 file chinh: vietsub_app.py + vietsub_core.py (ban trong zip moi).
+
+on:
+  workflow_dispatch:
+    inputs:
+      include_model:
+        description: "Dong san model Whisper (~490MB, chay duoc offline)"
+        type: boolean
+        default: true
+      whisper_size:
+        description: "Co model dong san"
+        type: choice
+        options: [tiny, base, small, medium, large-v3]
+        default: small
+      bundle_cuda:
+        description: "Nhung luon thu vien CUDA (~1.1GB, GPU chay ngay khong can tai)"
+        type: boolean
+        default: false
+  push:
+    branches: [main, master]
+
+env:
+  MODEL_SIZE: ${{ inputs.whisper_size || 'small' }}
+  BUNDLE_CUDA: ${{ inputs.bundle_cuda && '1' || '0' }}
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 120
+
+    steps:
+      - name: Lay code
+        uses: actions/checkout@v4
+
+      - name: Kiem tra file + tu tao file thieu
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          # 1) Tim thu muc du an: cho nao co vietsub_app.py thi la goc du an
+          $app = Get-ChildItem -Path . -Recurse -Filter "vietsub_app.py" -ErrorAction SilentlyContinue |
+                 Where-Object { $_.FullName -notlike "*\dist\*" } | Select-Object -First 1
+          if (-not $app) {
+            Write-Host "=== Cay thu muc repo ==="
+            Get-ChildItem -Recurse -Depth 3 | Select-Object FullName | Format-Table -AutoSize
+            throw "Khong tim thay vietsub_app.py trong repo. Xem cay thu muc o tren."
+          }
+          $proj = $app.DirectoryName
+          Write-Host "Thu muc du an: $proj"
+
+          # 2) In cay thu muc de nhin ro repo co gi
+          Write-Host "=== File trong du an ==="
+          Get-ChildItem -Path $proj -Recurse -Depth 1 -ErrorAction SilentlyContinue |
+            Select-Object FullName | Format-Table -AutoSize
+
+          # 3) Kiem tra 2 file chinh phai la BAN MOI (ban cu thieu phan tu doi model / GPU)
+          $core = Join-Path $proj "vietsub_core.py"
+          $appf = Join-Path $proj "vietsub_app.py"
+          if (-not (Test-Path $core)) { throw "Thieu vietsub_core.py trong $proj" }
+          if (-not (Select-String -Path $core -Pattern "AUTO_ATTEMPTS" -Quiet)) {
+            throw "vietsub_core.py trong repo la BAN CU (chua co phan tu doi model khi model chet). Hay upload lai vietsub_core.py + vietsub_app.py trong file zip VietsubTool-fixed."
+          }
+          if (-not (Select-String -Path $appf -Pattern "import cuda_setup" -Quiet)) {
+            throw "vietsub_app.py trong repo la BAN CU (chua co GPU). Hay upload lai vietsub_app.py + vietsub_core.py trong file zip VietsubTool-fixed."
+          }
+
+          # 4) Tu tao / cap nhat cac file phu (thieu = tao, con ban cu = thay bang ban moi)
+          $files = @(
+            @{ p = "app_paths.py"; m = "def noi_bo"; d = "IyAtKi0gY29kaW5nOiB1dGYtOCAtKi0KIiIixJDGsOG7nW5nIGThuqtuIGPhu6dhIGFwcCDigJQgY2jhuqF5IHThu6sgc291cmNlIGhheSB04burIGLhuqNuIMSRw7NuZyBnw7NpIC5leGUgxJHhu4F1IMSRw7puZy4iIiIKaW1wb3J0IG9zCmltcG9ydCBzeXMKCgpkZWYgZG9uZ19nb2koKToKICAgICIiIlRydWUgbuG6v3UgxJFhbmcgY2jhuqF5IGLhuqNuIMSRw7NuZyBnw7NpIC5leGUgKFB5SW5zdGFsbGVyKS4iIiIKICAgIHJldHVybiBib29sKGdldGF0dHIoc3lzLCAiZnJvemVuIiwgRmFsc2UpKQoKCmRlZiBnb2MoKToKICAgICIiIlRoxrAgbeG7pWMgY2jhu6lhIGFwcDogbsahaSDEkeG7gyBzZXR0aW5ncy5qc29uLCB0ZW5fcmllbmcudHh0LCBjdWRhX2xpYnMvLCBsb2cuLi4iIiIKICAgIGlmIGRvbmdfZ29pKCk6CiAgICAgICAgcmV0dXJuIG9zLnBhdGguZGlybmFtZShvcy5wYXRoLmFic3BhdGgoc3lzLmV4ZWN1dGFibGUpKQogICAgcmV0dXJuIG9zLnBhdGguZGlybmFtZShvcy5wYXRoLmFic3BhdGgoX19maWxlX18pKQoKCmRlZiBub2lfYm8oKToKICAgICIiIlRoxrAgbeG7pWMgdMOgaSBuZ3V5w6puIMSRaSBrw6htIChi4bqjbiDEkcOzbmcgZ8OzaTogX2ludGVybmFsIC8gX01FSVBBU1MpLiIiIgogICAgaWYgZG9uZ19nb2koKToKICAgICAgICByZXR1cm4gZ2V0YXR0cihzeXMsICJfTUVJUEFTUyIsIGdvYygpKQogICAgcmV0dXJuIG9zLnBhdGguZGlybmFtZShvcy5wYXRoLmFic3BhdGgoX19maWxlX18pKQoKCmRlZiB0aW1fdGVwKHRlbik6CiAgICAiIiJUw6xtIGZpbGUvdGjGsCBt4bulYyAndGVuJzogxrB1IHRpw6puIGPhuqFuaCBhcHAsIHLhu5NpIHThu5tpIHRoxrAgbeG7pWMgdMOgaSBuZ3V5w6puIMSRaSBrw6htLiIiIgogICAgZm9yIGQgaW4gKGdvYygpLCBub2lfYm8oKSk6CiAgICAgICAgcCA9IG9zLnBhdGguam9pbihkLCB0ZW4pCiAgICAgICAgaWYgb3MucGF0aC5leGlzdHMocCk6CiAgICAgICAgICAgIHJldHVybiBwCiAgICByZXR1cm4gb3MucGF0aC5qb2luKGdvYygpLCB0ZW4pCg==" }
+            @{ p = "cuda_setup.py"; m = "mo_ta_ngan"; d = "IyAtKi0gY29kaW5nOiB1dGYtOCAtKi0KIiIiCk7huqFwIERMTCBDVURBIGNobyBmYXN0ZXItd2hpc3BlciAvIGN0cmFuc2xhdGUyIHRyw6puIFdpbmRvd3MgKyBkw7IgR1BVLgoKY3RyYW5zbGF0ZTIgKGLhuqNuIFB5UEkgY2hvIFdpbmRvd3MpIEPDkyBz4bq1biBDVURBLCBuaMawbmcgbMO6YyBjaOG6oXkgbsOzIGPhuqduOgogIC0gY3VibGFzNjRfMTIuZGxsLCBjdWJsYXNMdDY0XzEyLmRsbCAgICAgICAgICAodOG7qyBnw7NpIG52aWRpYS1jdWJsYXMtY3UxMikKICAtIGN1ZG5uNjRfOS5kbGwgKyBjw6FjIGN1ZG5uXyo2NF85LmRsbCAgICAgICAgICh04burIGfDs2kgbnZpZGlhLWN1ZG5uLWN1MTIpCiAgLSBjdWRhcnQ2NF8xMi5kbGwgICAgICAgICAgICAgICAgICAgICAgICAgICAgICh04burIGfDs2kgbnZpZGlhLWN1ZGEtcnVudGltZS1jdTEyKQpO4bq/dSBtw6F5IMSRw6MgY8OgaSBDVURBL2N1RE5OIHRvw6BuIGjhu4cgdGjhu5FuZyB0aMOsIFdpbmRvd3MgdOG7sSB0aOG6pXkuCk7hur91IGtow7RuZywgY2jhuqF5OiBweXRob24gdG9vbHMvdGFpX2N1ZGEucHkgIC0+IHThuqNpIERMTCB2w6BvIHRoxrAgbeG7pWMgY3VkYV9saWJzLyBj4bqhbmggYXBwLgpNb2R1bGUgbsOgeSB04buxIHRow6ptIGN1ZGFfbGlicy8gKHbDoCBudmlkaWEvKi9iaW4pIHbDoG8gxJHGsOG7nW5nIHTDrG0gRExMIGPhu6dhIFdpbmRvd3MuCiIiIgppbXBvcnQgZ2xvYgppbXBvcnQgb3MKaW1wb3J0IHN1YnByb2Nlc3MKCl9kYV90aGVtID0gW10KX2hhbmRsZXMgPSBbXQoKCmRlZiBfdGh1X211Y191bmdfdmllbigpOgogICAgaW1wb3J0IGFwcF9wYXRocwogICAgZHMgPSBbb3MucGF0aC5qb2luKGFwcF9wYXRocy5nb2MoKSwgImN1ZGFfbGlicyIpXQogICAgZm9yIGJhc2UgaW4gKGFwcF9wYXRocy5ub2lfYm8oKSwgYXBwX3BhdGhzLmdvYygpKToKICAgICAgICBkcy5leHRlbmQoZ2xvYi5nbG9iKG9zLnBhdGguam9pbihiYXNlLCAibnZpZGlhIiwgIioiLCAiYmluIikpKQogICAgICAgIGRzLmV4dGVuZChnbG9iLmdsb2Iob3MucGF0aC5qb2luKGJhc2UsICJjdWRhX2xpYnMiLCAiKiIpKSkKICAgIHRyeToKICAgICAgICBpbXBvcnQgc2l0ZQogICAgICAgIGZvciBzcCBpbiBzZXQobGlzdChzaXRlLmdldHNpdGVwYWNrYWdlcygpKSArIFtzaXRlLmdldHVzZXJzaXRlcGFja2FnZXMoKV0pOgogICAgICAgICAgICBkcy5leHRlbmQoZ2xvYi5nbG9iKG9zLnBhdGguam9pbihzcCwgIm52aWRpYSIsICIqIiwgImJpbiIpKSkKICAgIGV4Y2VwdCBFeGNlcHRpb246CiAgICAgICAgcGFzcwogICAgcmEsIGRhX2NvID0gW10sIHNldCgpCiAgICBmb3IgZCBpbiBkczoKICAgICAgICBpZiBvcy5wYXRoLmlzZGlyKGQpIGFuZCBkIG5vdCBpbiBkYV9jbzoKICAgICAgICAgICAgZGFfY28uYWRkKGQpCiAgICAgICAgICAgIHJhLmFwcGVuZChkKQogICAgcmV0dXJuIHJhCgoKZGVmIG5hcF9kbGwoKToKICAgICIiIlRow6ptIG3hu41pIHRoxrAgbeG7pWMgY2jhu6lhIERMTCBDVURBIHbDoG8gxJHGsOG7nW5nIHTDrG0gRExMLiBH4buNaSB0csaw4bubYyBraGkgdOG6oW8gV2hpc3Blck1vZGVsLiIiIgogICAgaWYgb3MubmFtZSAhPSAibnQiOgogICAgICAgIHJldHVybiBfdGh1X211Y191bmdfdmllbigpCiAgICBmb3IgZCBpbiBfdGh1X211Y191bmdfdmllbigpOgogICAgICAgIGlmIGQgaW4gX2RhX3RoZW06CiAgICAgICAgICAgIGNvbnRpbnVlCiAgICAgICAgdHJ5OgogICAgICAgICAgICBfaGFuZGxlcy5hcHBlbmQob3MuYWRkX2RsbF9kaXJlY3RvcnkoZCkpICAjIHBo4bqjaSBnaeG7ryBoYW5kbGUsIGtow7RuZyB0aMOsIFdpbmRvd3MgZ+G7oSByYQogICAgICAgIGV4Y2VwdCBFeGNlcHRpb246CiAgICAgICAgICAgIHBhc3MKICAgICAgICBvcy5lbnZpcm9uWyJQQVRIIl0gPSBkICsgb3MucGF0aHNlcCArIG9zLmVudmlyb24uZ2V0KCJQQVRIIiwgIiIpCiAgICAgICAgX2RhX3RoZW0uYXBwZW5kKGQpCiAgICByZXR1cm4gX3RodV9tdWNfdW5nX3ZpZW4oKQoKCmRlZiBzb19ncHUoKToKICAgICIiIlPhu5EgR1BVIENVREEgbcOgIGN0cmFuc2xhdGUyIG5ow6xuIHRo4bqleSAoMCA9IGNo4buJIGNo4bqheSDEkcaw4bujYyBDUFUpLiIiIgogICAgbmFwX2RsbCgpCiAgICB0cnk6CiAgICAgICAgaW1wb3J0IGN0cmFuc2xhdGUyCiAgICAgICAgcmV0dXJuIGludChjdHJhbnNsYXRlMi5nZXRfY3VkYV9kZXZpY2VfY291bnQoKSkKICAgIGV4Y2VwdCBFeGNlcHRpb246CiAgICAgICAgcmV0dXJuIDAKCgpkZWYgdGVuX2dwdSgpOgogICAgIiIiVMOqbiBHUFUgbOG6pXkgdOG7qyBkcml2ZXIgKG52aWRpYS1zbWkpLCBy4buXbmcgbuG6v3UgbcOheSBraMO0bmcgY8OzIE5WSURJQS4iIiIKICAgIHRyeToKICAgICAgICBmbGFncyA9IDB4MDgwMDAwMDAgaWYgb3MubmFtZSA9PSAibnQiIGVsc2UgMAogICAgICAgIHIgPSBzdWJwcm9jZXNzLnJ1bihbIm52aWRpYS1zbWkiLCAiLS1xdWVyeS1ncHU9bmFtZSxtZW1vcnkudG90YWwsZHJpdmVyX3ZlcnNpb24iLAogICAgICAgICAgICAgICAgICAgICAgICAgICAgIi0tZm9ybWF0PWNzdixub2hlYWRlciJdLAogICAgICAgICAgICAgICAgICAgICAgICAgICBjYXB0dXJlX291dHB1dD1UcnVlLCB0ZXh0PVRydWUsIHRpbWVvdXQ9OCwgY3JlYXRpb25mbGFncz1mbGFncykKICAgICAgICBkb25nID0gW3guc3RyaXAoKSBmb3IgeCBpbiAoci5zdGRvdXQgb3IgIiIpLnN0cmlwKCkuc3BsaXRsaW5lcygpIGlmIHguc3RyaXAoKV0KICAgICAgICByZXR1cm4gZG9uZ1swXSBpZiBkb25nIGVsc2UgIiIKICAgIGV4Y2VwdCBFeGNlcHRpb246CiAgICAgICAgcmV0dXJuICIiCgoKZGVmIHRob25nX3RpbigpOgogICAgIiIiRGljdCB0w7NtIHThuq90IHTDrG5oIHRy4bqhbmcgR1BVIMSR4buDIGhp4buHbiBsw6puIGdpYW8gZGnhu4duLiIiIgogICAgZHMgPSBuYXBfZGxsKCkKICAgIG4gPSBzb19ncHUoKQogICAgcmV0dXJuIHsKICAgICAgICAiY29fY3VkYSI6IG4gPiAwLAogICAgICAgICJzb19ncHUiOiBuLAogICAgICAgICJ0ZW5fZ3B1IjogdGVuX2dwdSgpLAogICAgICAgICJ0aHVfbXVjX2RsbCI6IGRzLAogICAgfQoKCmRlZiBtb190YV9uZ2FuKCk6CiAgICB0ID0gdGhvbmdfdGluKCkKICAgIGlmIHRbImNvX2N1ZGEiXToKICAgICAgICByZXR1cm4gIkdQVTogIiArICh0WyJ0ZW5fZ3B1Il0gb3IgZiJ7dFsnc29fZ3B1J119IHRoaeG6v3QgYuG7iyBDVURBIikKICAgIGlmIHRbInRodV9tdWNfZGxsIl06CiAgICAgICAgcmV0dXJuICJLaMO0bmcgdGjhuqV5IEdQVSAoxJHDoyBu4bqhcCBETEwgQ1VEQSBuaMawbmcgZHJpdmVyL0dQVSBraMO0bmcgZMO5bmcgxJHGsOG7o2MpIOKAlCBz4bq9IGNo4bqheSBDUFUiCiAgICByZXR1cm4gKCJLaMO0bmcgdGjhuqV5IEdQVS4gTcOheSBjw7MgY2FyZCBOVklESUEgdGjDrCBjaOG6oXk6IHB5dGhvbiB0b29scy90YWlfY3VkYS5weSAiCiAgICAgICAgICAgICLEkeG7gyB04bqjaSB0aMawIHZp4buHbiBDVURBLCBob+G6t2MgY8OgaSBDVURBIDEyICsgY3VETk4gOS4iKQo=" }
+            @{ p = "g4f_launcher.py"; m = "g4f_server"; d = "IyAtKi0gY29kaW5nOiB1dGYtOCAtKi0KIiIixJBp4buDbSB2w6BvIGPhu6dhIGc0Zl9zZXJ2ZXIuZXhlIChi4bqjbiDEkcOzbmcgZ8OzaSkuIE5o4bqtbjogLS1iaW5kIDEyNy4wLjAuMTo4MDgwIC0tbm8tZ3VpIiIiCmltcG9ydCBzeXMKaW1wb3J0IG11bHRpcHJvY2Vzc2luZwoKaWYgX19uYW1lX18gPT0gIl9fbWFpbl9fIjoKICAgIG11bHRpcHJvY2Vzc2luZy5mcmVlemVfc3VwcG9ydCgpCiAgICBmcm9tIGc0Zi5jbGkgaW1wb3J0IG1haW4KICAgIHN5cy5hcmd2ID0gWyJnNGYiLCAiYXBpIl0gKyBzeXMuYXJndlsxOl0KICAgIG1haW4oKQo=" }
+            @{ p = "g4f_server.py"; m = "no-gui"; d = "IyAtKi0gY29kaW5nOiB1dGYtOCAtKi0KIiIiClThu7EgYuG6rXQgLyB04bqvdCBnNGYgbmdheSB0cm9uZyB0b29sIOKAlCBLSMOUTkcgY+G6p24gRG9ja2VyLgpnNGYgxJHGsOG7o2MgY8OgaSBjw7luZyB0b29sIChwaXAsIHhlbSByZXF1aXJlbWVudHMudHh0KSB2w6AgY2jhuqF5IOG7nyBu4buBbiBi4bqxbmc6CiAgICBweXRob24gLW0gZzRmLmNsaSBhcGkgLS1iaW5kIDEyNy4wLjAuMTo8Y+G7lW5nPiAtLW5vLWd1aSAgIChjaOG7iSBuZ2hlIHRyb25nIG3DoXkpCiIiIgppbXBvcnQgYXRleGl0CmltcG9ydCBvcwppbXBvcnQgc29ja2V0CmltcG9ydCBzdWJwcm9jZXNzCmltcG9ydCBzeXMKaW1wb3J0IHRpbWUKCmltcG9ydCByZXF1ZXN0cwoKaW1wb3J0IGFwcF9wYXRocwoKQVBQX0RJUiA9IGFwcF9wYXRocy5nb2MoKQpMT0dfUEFUSCA9IG9zLnBhdGguam9pbihBUFBfRElSLCAiZzRmX3NlcnZlci5sb2ciKQpQT1JUUyA9IFs4MDgwLCAxMzM3LCA4MDgxLCA4MDgyLCA4MDkwXQoKX3Byb2MgPSBOb25lCl9sb2dmID0gTm9uZQoKCmRlZiBjb25nX3Ryb25nKGJhdF9kYXU9ODA4MCwgc29fbGFuPTQwKToKICAgICIiIlTDrG0gY+G7lW5nIGxvY2FsIGPDsm4gdHLhu5FuZyAodHLDoW5oIGzhu5dpICdwb3J0IMSRw6MgYuG7iyBjaGnhur9tJykuIiIiCiAgICBmb3IgcCBpbiByYW5nZShiYXRfZGF1LCBiYXRfZGF1ICsgc29fbGFuKToKICAgICAgICB3aXRoIHNvY2tldC5zb2NrZXQoc29ja2V0LkFGX0lORVQsIHNvY2tldC5TT0NLX1NUUkVBTSkgYXMgczoKICAgICAgICAgICAgcy5zZXRzb2Nrb3B0KHNvY2tldC5TT0xfU09DS0VULCBzb2NrZXQuU09fUkVVU0VBRERSLCAxKQogICAgICAgICAgICBpZiBzLmNvbm5lY3RfZXgoKCIxMjcuMC4wLjEiLCBwKSkgIT0gMDoKICAgICAgICAgICAgICAgIHJldHVybiBwCiAgICByZXR1cm4gMAoKCmRlZiBfb2socG9ydCwgdGltZW91dD0zKToKICAgICIiIkPhu5VuZyBjw7MgcGjhuqNpIGc0ZiB0aOG6rXQga2jDtG5nIChwaOG6o2kgdHLhuqMgSlNPTiBraeG7g3UgT3BlbkFJKS4iIiIKICAgIHRyeToKICAgICAgICByID0gcmVxdWVzdHMuZ2V0KGYiaHR0cDovLzEyNy4wLjAuMTp7cG9ydH0vdjEvbW9kZWxzIiwgdGltZW91dD10aW1lb3V0KQogICAgICAgIGlmIHIuc3RhdHVzX2NvZGUgPj0gNTAwOgogICAgICAgICAgICByZXR1cm4gRmFsc2UKICAgICAgICBkYXRhID0gci5qc29uKCkKICAgICAgICByZXR1cm4gaXNpbnN0YW5jZShkYXRhLCBkaWN0KSBhbmQgKCJkYXRhIiBpbiBkYXRhIG9yICJvYmplY3QiIGluIGRhdGEpCiAgICBleGNlcHQgRXhjZXB0aW9uOgogICAgICAgIHJldHVybiBGYWxzZQoKCmRlZiBkYW5nX2NoYXkoKToKICAgICIiIkPhu5VuZyBnNGYgxJFhbmcgcGjhuqNuIGjhu5NpICh2ZC4gYuG6o24gRG9ja2VyIGPFqSB24bqrbiBi4bqtdCkgaG/hurdjIE5vbmUuIiIiCiAgICBmb3IgcCBpbiBQT1JUUzoKICAgICAgICBpZiBfb2socCk6CiAgICAgICAgICAgIHJldHVybiBwCiAgICByZXR1cm4gTm9uZQoKCmRlZiBfZG9jX2xvZ19jdW9pKG49MjApOgogICAgdHJ5OgogICAgICAgIHdpdGggb3BlbihMT0dfUEFUSCwgInIiLCBlbmNvZGluZz0idXRmLTgiLCBlcnJvcnM9InJlcGxhY2UiKSBhcyBmOgogICAgICAgICAgICByZXR1cm4gIiIuam9pbihmLnJlYWRsaW5lcygpWy1uOl0pLnN0cmlwKCkKICAgIGV4Y2VwdCBFeGNlcHRpb246CiAgICAgICAgcmV0dXJuICIiCgoKZGVmIF9sZW5oX2tob2lfZG9uZyhwb3J0KToKICAgIGlmIGFwcF9wYXRocy5kb25nX2dvaSgpOgogICAgICAgIHRlbiA9ICJnNGZfc2VydmVyLmV4ZSIgaWYgb3MubmFtZSA9PSAibnQiIGVsc2UgImc0Zl9zZXJ2ZXIiCiAgICAgICAgZXhlID0gb3MucGF0aC5qb2luKEFQUF9ESVIsIHRlbikKICAgICAgICBpZiBub3Qgb3MucGF0aC5leGlzdHMoZXhlKToKICAgICAgICAgICAgcmV0dXJuIE5vbmUsIGYiVGhp4bq/dSBmaWxlIHt0ZW59IGPhuqFuaCBhcHAuIEjDo3kgZ2nhuqNpIG7DqW4gxJDhu6YgdGjGsCBt4bulYyAoxJHhu6tuZyBjaOG7iSBjb3B5IG3hu5dpIFZpZXRzdWJUb29sLmV4ZSkuIgogICAgICAgIHJldHVybiBbZXhlLCAiLS1iaW5kIiwgZiIxMjcuMC4wLjE6e3BvcnR9IiwgIi0tbm8tZ3VpIl0sICIiCiAgICB0cnk6CiAgICAgICAgaW1wb3J0IGc0ZiAgIyBub3FhOiBGNDAxCiAgICBleGNlcHQgRXhjZXB0aW9uOgogICAgICAgIHJldHVybiBOb25lLCAiQ2jGsGEgY8OgaSBnNGYuIENo4bqheSBs4bqhaSBjaGF5LmJhdCAoaG/hurdjOiBwaXAgaW5zdGFsbCAtciByZXF1aXJlbWVudHMudHh0KS4iCiAgICByZXR1cm4gW3N5cy5leGVjdXRhYmxlLCAiLW0iLCAiZzRmLmNsaSIsICJhcGkiLCAiLS1iaW5kIiwgZiIxMjcuMC4wLjE6e3BvcnR9IiwgIi0tbm8tZ3VpIl0sICIiCgoKZGVmIGJhdChsb2c9cHJpbnQsIHBvcnQ9ODA4MCwgY2hvX2dpYXk9MTUwKToKICAgICIiIlRy4bqjIHbhu4EgKGPhu5VuZywgIiIpIG7hur91IE9LLCBob+G6t2MgKE5vbmUsIGzDvSBkbyBs4buXaSkuIiIiCiAgICBnbG9iYWwgX3Byb2MsIF9sb2dmCgogICAgcCA9IGRhbmdfY2hheSgpCiAgICBpZiBwOgogICAgICAgIGxvZyhmIuKchSBnNGYgxJHDoyBjaOG6oXkgc+G6tW4g4bufIGPhu5VuZyB7cH0uIikKICAgICAgICByZXR1cm4gcCwgIiIKCiAgICBwb3J0ID0gY29uZ190cm9uZyhwb3J0KSBvciBwb3J0CiAgICBjbWQsIGxvaSA9IF9sZW5oX2tob2lfZG9uZyhwb3J0KQogICAgaWYgbm90IGNtZDoKICAgICAgICByZXR1cm4gTm9uZSwgbG9pCgogICAgbG9nKCLij7MgxJBhbmcgYuG6rXQgZzRmIChs4bqnbiDEkeG6p3UgY8OzIHRo4buDIG3huqV0IH4zMC02MCBnacOieSkuLi4iKQogICAgZmxhZ3MgPSAwCiAgICBpZiBvcy5uYW1lID09ICJudCI6CiAgICAgICAgZmxhZ3MgPSBnZXRhdHRyKHN1YnByb2Nlc3MsICJDUkVBVEVfTk9fV0lORE9XIiwgMHgwODAwMDAwMCkKICAgIHRyeToKICAgICAgICBfbG9nZiA9IG9wZW4oTE9HX1BBVEgsICJ3IiwgZW5jb2Rpbmc9InV0Zi04IikKICAgICAgICBfcHJvYyA9IHN1YnByb2Nlc3MuUG9wZW4oY21kLCBzdGRvdXQ9X2xvZ2YsIHN0ZGVycj1zdWJwcm9jZXNzLlNURE9VVCwKICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgY3dkPUFQUF9ESVIsIGNyZWF0aW9uZmxhZ3M9ZmxhZ3MpCiAgICBleGNlcHQgRXhjZXB0aW9uIGFzIGU6CiAgICAgICAgcmV0dXJuIE5vbmUsIGYiS2jDtG5nIGto4bufaSDEkeG7mW5nIMSRxrDhu6NjIGc0Zjoge2V9IgoKICAgIHQwID0gdGltZS50aW1lKCkKICAgIHdoaWxlIHRpbWUudGltZSgpIC0gdDAgPCBjaG9fZ2lheToKICAgICAgICBpZiBfcHJvYy5wb2xsKCkgaXMgbm90IE5vbmU6CiAgICAgICAgICAgIHJldHVybiBOb25lLCAiZzRmIHThu7EgdOG6r3QgbmdheSBraGkgbeG7nzpcbiIgKyBfZG9jX2xvZ19jdW9pKCkKICAgICAgICBpZiBfb2socG9ydCk6CiAgICAgICAgICAgIGxvZyhmIuKchSBnNGYgc+G6tW4gc8Ogbmcg4bufIGPhu5VuZyB7cG9ydH0gKHNhdSB7aW50KHRpbWUudGltZSgpIC0gdDApfSBnacOieSkuIikKICAgICAgICAgICAgcmV0dXJuIHBvcnQsICIiCiAgICAgICAgdGltZS5zbGVlcCgxLjUpCgogICAgdGF0KCkKICAgIHJldHVybiBOb25lLCAiZzRmIGtow7RuZyBwaOG6o24gaOG7k2kgc2F1ICIgKyBzdHIoY2hvX2dpYXkpICsgIiBnacOieS5cbiIgKyBfZG9jX2xvZ19jdW9pKCkKCgpkZWYgdGF0KCk6CiAgICBnbG9iYWwgX3Byb2MsIF9sb2dmCiAgICBpZiBfcHJvYyBhbmQgX3Byb2MucG9sbCgpIGlzIE5vbmU6CiAgICAgICAgdHJ5OgogICAgICAgICAgICBfcHJvYy50ZXJtaW5hdGUoKQogICAgICAgICAgICB0cnk6CiAgICAgICAgICAgICAgICBfcHJvYy53YWl0KHRpbWVvdXQ9NSkKICAgICAgICAgICAgZXhjZXB0IEV4Y2VwdGlvbjoKICAgICAgICAgICAgICAgIF9wcm9jLmtpbGwoKQogICAgICAgIGV4Y2VwdCBFeGNlcHRpb246CiAgICAgICAgICAgIHBhc3MKICAgIF9wcm9jID0gTm9uZQogICAgaWYgX2xvZ2Y6CiAgICAgICAgdHJ5OgogICAgICAgICAgICBfbG9nZi5jbG9zZSgpCiAgICAgICAgZXhjZXB0IEV4Y2VwdGlvbjoKICAgICAgICAgICAgcGFzcwogICAgICAgIF9sb2dmID0gTm9uZQoKCmF0ZXhpdC5yZWdpc3Rlcih0YXQpCg==" }
+            @{ p = "VietsubTool.spec"; m = "BUNDLE_CUDA"; d = "IyAtKi0gbW9kZTogcHl0aG9uIDsgY29kaW5nOiB1dGYtOCAtKi0KIyDEkMOzbmcgZ8OzaTogVmlldHN1YlRvb2wuZXhlIChnaWFvIGRp4buHbiArIFdoaXNwZXIpICsgZzRmX3NlcnZlci5leGUgKGc0ZiBjaOG6oXkgbmfhuqdtKQojCiMgTMavVSDDnSBuaOG7r25nIGNo4buXIHThu6tuZyBsw6BtIGjhu49uZyBi4bqjbiBidWlsZCBjxak6CiMgIDEuIE1FUkdFKC4uLikgZ+G7jWkgcuG7nWkgYsOqbiBuZ2/DoGkgbMOgIHbDtCBuZ2jEqWEgLT4gxJHDoyBi4buPIChnw6J5IHBow6xuaCBnw7NpLCBk4buFIHbGsOG7o3QgZ2nhu5tpIGjhuqFuIHThuqNpKS4KIyAgMi4gVGhp4bq/dSBoaWRkZW5pbXBvcnQgY+G7p2EgdXZpY29ybi9hbnlpbyAtPiBnNGZfc2VydmVyLmV4ZSBjaOG6v3QgbmdheSBraGkgbeG7ny4KIyAgMy4gTW9kZWwgV2hpc3BlciB2w6AgdGjGsCBt4bulYyBtb2RlbHMvIGtow7RuZyDEkcaw4bujYyDEkcOzbmcgdsOgbyBnw7NpIC0+IGFwcCBwaOG6o2kgdOG6o2kgbMO6YyBjaOG6oXkuCiMgIDQuIERMTCBDVURBIGtow7RuZyDEkcaw4bujYyDEkcOzbmcgdsOgbyAtPiB0aWNrIEdQVSBjxaluZyBjaOG7iSBjaOG6oXkgQ1BVLgojICAgICAoTeG6t2MgxJHhu4tuaCBLSMOUTkcgbmjDum5nIENVREEgdsOsIG7hurduZyB+MS4xR0I7IGFwcCB04buxIGTDuW5nIHRoxrAgbeG7pWMgY3VkYV9saWJzLyBj4bqhbmggZmlsZSBleGUuCiMgICAgICBNdeG7kW4gbmjDum5nOiDEkeG6t3QgYmnhur9uIG3DtGkgdHLGsOG7nW5nIEJVTkRMRV9DVURBPTEgdHLGsOG7m2Mga2hpIGJ1aWxkLikKaW1wb3J0IGdsb2IKaW1wb3J0IG9zCmltcG9ydCBzeXMKCmZyb20gUHlJbnN0YWxsZXIudXRpbHMuaG9va3MgaW1wb3J0IGNvbGxlY3RfYWxsCgpCVU5ETEVfQ1VEQSA9IG9zLmVudmlyb24uZ2V0KCJCVU5ETEVfQ1VEQSIsICIwIikgPT0gIjEiCgoKZGVmIGdvbShwa2dzKToKICAgIGRhdGFzLCBiaW5zLCBoaWQgPSBbXSwgW10sIFtdCiAgICBmb3IgcCBpbiBwa2dzOgogICAgICAgIHRyeToKICAgICAgICAgICAgZCwgYiwgaCA9IGNvbGxlY3RfYWxsKHApCiAgICAgICAgICAgIGRhdGFzICs9IGQKICAgICAgICAgICAgYmlucyArPSBiCiAgICAgICAgICAgIGhpZCArPSBoCiAgICAgICAgZXhjZXB0IEV4Y2VwdGlvbiBhcyBlOgogICAgICAgICAgICBwcmludCgiQk8gUVVBIiwgcCwgZSkKICAgIHJldHVybiBkYXRhcywgYmlucywgaGlkCgoKYXBwX2QsIGFwcF9iLCBhcHBfaCA9IGdvbShbImN1c3RvbXRraW50ZXIiLCAidGtpbnRlcmRuZDIiLCAiZmFzdGVyX3doaXNwZXIiLCAiY3RyYW5zbGF0ZTIiLAogICAgICAgICAgICAgICAgICAgICAgICAgICAib25ueHJ1bnRpbWUiLCAiYXYiLCAidG9rZW5pemVycyIsICJodWdnaW5nZmFjZV9odWIiXSkKZ19kLCBnX2IsIGdfaCA9IGdvbShbImc0ZiIsICJ1dmljb3JuIiwgImZhc3RhcGkiLCAic3RhcmxldHRlIiwgInB5ZGFudGljIiwgInB5ZGFudGljX2NvcmUiXSkKCiMgLS0tIG1vZGVsIFdoaXNwZXIgY8OzIHPhurVuIHRyb25nIHRoxrAgbeG7pWMgbW9kZWxzLyB0aMOsIMSRw7NuZyBsdcO0biB2w6BvIGfDs2kgLS0tCmlmIG9zLnBhdGguaXNkaXIoIm1vZGVscyIpOgogICAgYXBwX2QuYXBwZW5kKCgibW9kZWxzIiwgIm1vZGVscyIpKQojIC0tLSBmaWxlIGPhuqV1IGjDrG5oIG3huqt1IChu4bq/dSBjw7MpIC0tLQpmb3IgdGVuIGluICgidGVuX3JpZW5nLnR4dCIsKToKICAgIGlmIG9zLnBhdGguaXNmaWxlKHRlbik6CiAgICAgICAgYXBwX2QuYXBwZW5kKCh0ZW4sICIuIikpCgojIHV2aWNvcm4vYW55aW8gbuG6oXAgbW9kdWxlIMSR4buZbmcgLT4gcGjhuqNpIGtoYWkgYsOhbyB0YXksIGtow7RuZyBsw6AgZzRmX3NlcnZlciBjaOG6v3Qga2hpIG3hu58KYXBwX2ggKz0gW10KZ19oICs9IFsKICAgICJ1dmljb3JuLmxvZ2dpbmciLCAidXZpY29ybi5sb29wcyIsICJ1dmljb3JuLmxvb3BzLmF1dG8iLCAidXZpY29ybi5sb29wcy5hc3luY2lvIiwKICAgICJ1dmljb3JuLnByb3RvY29scyIsICJ1dmljb3JuLnByb3RvY29scy5odHRwIiwgInV2aWNvcm4ucHJvdG9jb2xzLmh0dHAuYXV0byIsCiAgICAidXZpY29ybi5wcm90b2NvbHMuaHR0cC5oMTFfaW1wbCIsICJ1dmljb3JuLnByb3RvY29scy53ZWJzb2NrZXRzIiwKICAgICJ1dmljb3JuLnByb3RvY29scy53ZWJzb2NrZXRzLmF1dG8iLCAidXZpY29ybi5wcm90b2NvbHMud2Vic29ja2V0cy53ZWJzb2NrZXRzX2ltcGwiLAogICAgInV2aWNvcm4ubGlmZXNwYW4iLCAidXZpY29ybi5saWZlc3Bhbi5vbiIsICJ1dmljb3JuLmxpZmVzcGFuLm9mZiIsCiAgICAiYW55aW8uX2JhY2tlbmRzLl9hc3luY2lvIiwgImFueWlvLl9iYWNrZW5kcy5fdHJpbyIsCiAgICAiZzRmLmNsaSIsICJnNGYuYXBpIiwgImc0Zi5jbGllbnQiLCAiZzRmLmd1aSIsICJnNGYucHJvdmlkZXJzIiwKICAgICJweXRob25fbXVsdGlwYXJ0IiwgIm11bHRpcGFydCIsICJ3ZWJzb2NrZXRzIiwgImEyd3NnaSIsICJsb2d1cnUiLApdCmFwcF9oICs9IFsKICAgICJjdHJhbnNsYXRlMiIsICJmYXN0ZXJfd2hpc3BlciIsICJhdiIsICJvbm54cnVudGltZS5jYXBpLl9weWJpbmRfc3RhdGUiLAogICAgImh1Z2dpbmdmYWNlX2h1YiIsICJ0a2ludGVyZG5kMiIsICJQSUwiLCAiUElMLkltYWdlIiwgImN1ZGFfc2V0dXAiLApdCgojIC0tLSBETEwgQ1VEQSAoY2jhu4kga2hpIEJVTkRMRV9DVURBPTEpIC0tLQpjdWRhX2IgPSBbXQppZiBCVU5ETEVfQ1VEQToKICAgIHRyeToKICAgICAgICBpbXBvcnQgc2l0ZQogICAgICAgIGZvciBzcCBpbiBzaXRlLmdldHNpdGVwYWNrYWdlcygpOgogICAgICAgICAgICBmb3IgZGxsIGluIGdsb2IuZ2xvYihvcy5wYXRoLmpvaW4oc3AsICJudmlkaWEiLCAiKiIsICJiaW4iLCAiKi5kbGwiKSk6CiAgICAgICAgICAgICAgICBjdWRhX2IuYXBwZW5kKChkbGwsICJjdWRhX2xpYnMiKSkKICAgIGV4Y2VwdCBFeGNlcHRpb24gYXMgZToKICAgICAgICBwcmludCgiS2hvbmcgZ29tIGR1b2MgQ1VEQToiLCBlKQoKYXBwX2IgKz0gY3VkYV9iCgphX2FwcCA9IEFuYWx5c2lzKFsidmlldHN1Yl9hcHAucHkiXSwgcGF0aGV4PVsiLiJdLCBiaW5hcmllcz1hcHBfYiwgZGF0YXM9YXBwX2QsCiAgICAgICAgICAgICAgICAgaGlkZGVuaW1wb3J0cz1hcHBfaCwgZXhjbHVkZXM9WyJnNGYiXSwgbm9hcmNoaXZlPUZhbHNlKQphX2c0ZiA9IEFuYWx5c2lzKFsiZzRmX2xhdW5jaGVyLnB5Il0sIHBhdGhleD1bIi4iXSwgYmluYXJpZXM9Z19iLCBkYXRhcz1nX2QsCiAgICAgICAgICAgICAgICAgaGlkZGVuaW1wb3J0cz1nX2gsCiAgICAgICAgICAgICAgICAgZXhjbHVkZXM9WyJ0a2ludGVyIiwgImN1c3RvbXRraW50ZXIiLCAidGtpbnRlcmRuZDIiLCAiZmFzdGVyX3doaXNwZXIiLAogICAgICAgICAgICAgICAgICAgICAgICAgICAiY3RyYW5zbGF0ZTIiLCAib25ueHJ1bnRpbWUiLCAiYXYiLCAidG9yY2giLCAibWF0cGxvdGxpYiIsCiAgICAgICAgICAgICAgICAgICAgICAgICAgICJwYW5kYXMiLCAic2NpcHkiLCAiUHlRdDUiLCAiUHlTaWRlNiIsICJJUHl0aG9uIiwgInB5dGVzdCJdLAogICAgICAgICAgICAgICAgIG5vYXJjaGl2ZT1GYWxzZSkKCnB5el9hcHAgPSBQWVooYV9hcHAucHVyZSkKcHl6X2c0ZiA9IFBZWihhX2c0Zi5wdXJlKQoKZXhlX2FwcCA9IEVYRShweXpfYXBwLCBhX2FwcC5zY3JpcHRzLCBbXSwgZXhjbHVkZV9iaW5hcmllcz1UcnVlLCBuYW1lPSJWaWV0c3ViVG9vbCIsCiAgICAgICAgICAgICAgY29uc29sZT1GYWxzZSwgdXB4PUZhbHNlKQpleGVfZzRmID0gRVhFKHB5el9nNGYsIGFfZzRmLnNjcmlwdHMsIFtdLCBleGNsdWRlX2JpbmFyaWVzPVRydWUsIG5hbWU9Imc0Zl9zZXJ2ZXIiLAogICAgICAgICAgICAgIGNvbnNvbGU9VHJ1ZSwgdXB4PUZhbHNlKQoKY29sbCA9IENPTExFQ1QoZXhlX2FwcCwgYV9hcHAuYmluYXJpZXMsIGFfYXBwLmRhdGFzLAogICAgICAgICAgICAgICBleGVfZzRmLCBhX2c0Zi5iaW5hcmllcywgYV9nNGYuZGF0YXMsCiAgICAgICAgICAgICAgIG5hbWU9IlZpZXRzdWJUb29sIiwgdXB4PUZhbHNlKQo=" }
+            @{ p = "requirements.txt"; m = "av==17.0.0"; d = "IyBUaMawIHZp4buHbiDEkcOzbmcgZ8OzaS4KIyDEkMODIEdISU0gUEhJw4pOIELhuqJOOiBnNGYgxJHhu5VpIHTDqm4gbW9kZWwvQVBJIGxpw6puIHThu6VjLCDEkeG7gyAiZzRmW2FwaV0iIHRyw7RpIG7hu5VpCiMgbMOgIGJ1aWxkIHJhIGLhuqNuIGtow7RuZyBk4buLY2ggxJHGsOG7o2MgKG1vZGVsIGPFqSBraMO0bmcgY8OybiB04buTbiB04bqhaSB0csOqbiBzZXJ2ZXIpLgojIMSQ4buVaSBwaGnDqm4gYuG6o24gdGjDrCBidWlsZCBs4bqhaSBy4buTaSBi4bqlbSB0aOG7rSAxIGZpbGUgbmfhuq9uIHRyxrDhu5tjIGtoaSBkw7luZyB0aOG6rXQuCgpjdXN0b210a2ludGVyPT01LjIuMgp0a2ludGVyZG5kMj09MC40LjIKCmZhc3Rlci13aGlzcGVyPT0xLjIuMQpjdHJhbnNsYXRlMj09NC45LjQKb25ueHJ1bnRpbWU+PTEuMTcsPDIKdG9rZW5pemVycz49MC4xMyw8MQphdj09MTcuMC4wICAgICMgQuG6rlQgQlXhu5hDIDE1PD1hdjwxOTogYXYgMTkgYuG7jyB0aGFtIHPhu5EgbWV0YWRhdGFfZXJyb3JzIC0+IGZhc3Rlci13aGlzcGVyIGNyYXNoIG5nYXkga2hpIGLDs2MgdGhv4bqhaQoKcmVxdWVzdHM+PTIuMzEsPDMKZzRmW2FwaV09PTkuMi44Cg==" }
+            @{ p = "tools/tai_model.py"; m = "snapshot_download"; d = "IyAtKi0gY29kaW5nOiB1dGYtOCAtKi0KIiIiClThuqNpIG1vZGVsIFdoaXNwZXIgKGThuqFuZyBDVHJhbnNsYXRlMiDEkeG7gyBmYXN0ZXItd2hpc3BlciDEkeG7jWMgdHLhu7FjIHRp4bq/cCkgdsOgbyBtb2RlbHMvPGPhu6E+LgoKRMO5bmc6CiAgICBweXRob24gdG9vbHMvdGFpX21vZGVsLnB5ICAgICAgICAgICAgICAgIC0+IG1vZGVscy9zbWFsbAogICAgcHl0aG9uIHRvb2xzL3RhaV9tb2RlbC5weSBtb2RlbHMgbWVkaXVtICAtPiBtb2RlbHMvbWVkaXVtCgpidWlsZF9leGUuYmF0IGfhu41pOiB0b29sc1xcdGFpX21vZGVsLnB5IGRpc3RcXFZpZXRzdWJUb29sXFxtb2RlbHMgc21hbGwKR2l0SHViIEFjdGlvbnMgZ+G7jWk6IHRvb2xzL3RhaV9tb2RlbC5weSBtb2RlbHMgc21hbGwKIiIiCmltcG9ydCBvcwppbXBvcnQgc3lzCgoKZGVmIHRhaSh0aHVfbXVjX2RpY2gsIGNvPSJzbWFsbCIpOgogICAgdHJ5OgogICAgICAgIGZyb20gaHVnZ2luZ2ZhY2VfaHViIGltcG9ydCBzbmFwc2hvdF9kb3dubG9hZAogICAgZXhjZXB0IEV4Y2VwdGlvbjoKICAgICAgICBwcmludCgiQ2jGsGEgY8OzIGh1Z2dpbmdmYWNlX2h1Yi4gQ2jhuqF5OiBwaXAgaW5zdGFsbCAtciByZXF1aXJlbWVudHMudHh0IikKICAgICAgICByZXR1cm4gMQoKICAgIHJlcG8gPSBmIlN5c3RyYW4vZmFzdGVyLXdoaXNwZXIte2NvfSIKICAgIGRpY2ggPSBvcy5wYXRoLmpvaW4odGh1X211Y19kaWNoLCBjbykKICAgIG9zLm1ha2VkaXJzKGRpY2gsIGV4aXN0X29rPVRydWUpCiAgICBwcmludChmIuKPsyBU4bqjaSB7cmVwb30gLT4ge2RpY2h9ICh2w6BpIHRyxINtIE1CLCB0w7l5IG3huqFuZykuLi4iKQogICAgdHJ5OgogICAgICAgIHNuYXBzaG90X2Rvd25sb2FkKAogICAgICAgICAgICByZXBvX2lkPXJlcG8sCiAgICAgICAgICAgIGxvY2FsX2Rpcj1kaWNoLAogICAgICAgICAgICBhbGxvd19wYXR0ZXJucz1bIiouYmluIiwgIiouanNvbiIsICIqLnR4dCIsICIqLm1kIl0sCiAgICAgICAgKQogICAgZXhjZXB0IEV4Y2VwdGlvbiBhcyBlOgogICAgICAgIHByaW50KGYi4p2MIFThuqNpIG1vZGVsIGzhu5dpOiB7ZX0iKQogICAgICAgIHJldHVybiAxCgogICAgaWYgbm90IG9zLnBhdGguaXNmaWxlKG9zLnBhdGguam9pbihkaWNoLCAibW9kZWwuYmluIikpOgogICAgICAgIHByaW50KCLinYwgVOG6o2kgeG9uZyBuaMawbmcgdGhp4bq/dSBtb2RlbC5iaW4g4oCUIGtp4buDbSB0cmEgbeG6oW5nIHLhu5NpIGNo4bqheSBs4bqhaS4iKQogICAgICAgIHJldHVybiAxCgogICAgdG9uZyA9IHN1bShvcy5wYXRoLmdldHNpemUob3MucGF0aC5qb2luKGRpY2gsIGYpKSBmb3IgZiBpbiBvcy5saXN0ZGlyKGRpY2gpCiAgICAgICAgICAgICAgIGlmIG9zLnBhdGguaXNmaWxlKG9zLnBhdGguam9pbihkaWNoLCBmKSkpCiAgICBwcmludChmIuKchSBYb25nOiB7ZGljaH0gKHt0b25nIC8gMWU2Oi4wZn0gTUIpIikKICAgIHJldHVybiAwCgoKaWYgX19uYW1lX18gPT0gIl9fbWFpbl9fIjoKICAgIGFyZ3MgPSBbYSBmb3IgYSBpbiBzeXMuYXJndlsxOl1dCiAgICB0aHVfbXVjID0gYXJnc1swXSBpZiBhcmdzIGVsc2UgIm1vZGVscyIKICAgIGNvID0gYXJnc1sxXSBpZiBsZW4oYXJncykgPiAxIGVsc2UgInNtYWxsIgogICAgc3lzLmV4aXQodGFpKHRodV9tdWMsIGNvKSkK" }
+            @{ p = "tools/tai_cuda.py"; m = "cublas"; d = "IyAtKi0gY29kaW5nOiB1dGYtOCAtKi0KIiIiClThuqNpIHRoxrAgdmnhu4duIENVREEgKGN1QkxBUyAxMiArIGN1RE5OIDkgKyBjdWRhcnQpIMSR4buDIFdoaXNwZXIgY2jhuqF5IGLhurFuZyBHUFUuCgpWw6wgc2FvIGPhuqduOiBjdHJhbnNsYXRlMiBi4bqjbiBXaW5kb3dzIMSQw4MgY8OzIHPhurVuIENVREEsIG5oxrBuZyBsw7pjIGNo4bqheSBuw7MgY+G6p24KY3VibGFzNjRfMTIuZGxsIC8gY3Vkbm42NF85LmRsbCAuLi4gTuG6v3UgbcOheSBjaMawYSBjw6BpIENVREEgdG9vbGtpdCB0aMOsIEdQVQpraMO0bmcgY2jhuqF5IMSRxrDhu6NjIHbDoCBhcHAgdOG7sSBsw7lpIHbhu4EgQ1BVLgoKQ8OhY2ggZMO5bmcgKG3DoXkgY8OzIGNhcmQgTlZJRElBICsgZHJpdmVyIG3hu5tpKToKICAgIHB5dGhvbiB0b29sc1xcdGFpX2N1ZGEucHkgICAgICAgICAgICAgICAgICAgICAgIC0+IHThuqNpIHbDoG8gLlxcY3VkYV9saWJzCiAgICBweXRob24gdG9vbHNcXHRhaV9jdWRhLnB5ICJEOlxcVmlldHN1YlRvb2xcXGN1ZGFfbGlicyIgICAtPiB04bqjaSB0aOG6s25nIGPhuqFuaCBhcHAKClThuqNpIGtob+G6o25nIDEuMSBHQiAoYuG7mSBjdUROTiA5IGtow6EgbuG6t25nKSwgc2F1IMSRw7MgYXBwIHThu7EgdGjhuqV5IEdQVS4KIiIiCmltcG9ydCBnbG9iCmltcG9ydCBvcwppbXBvcnQgc2h1dGlsCmltcG9ydCBzdWJwcm9jZXNzCmltcG9ydCBzeXMKaW1wb3J0IHRlbXBmaWxlCmltcG9ydCB6aXBmaWxlCgpHT0kgPSBbIm52aWRpYS1jdWJsYXMtY3UxMiIsICJudmlkaWEtY3Vkbm4tY3UxMiIsICJudmlkaWEtY3VkYS1ydW50aW1lLWN1MTIiXQoKCmRlZiB0YWkoZGljaCk6CiAgICBvcy5tYWtlZGlycyhkaWNoLCBleGlzdF9vaz1UcnVlKQogICAgdG1wID0gdGVtcGZpbGUubWtkdGVtcChwcmVmaXg9ImN1ZGFfIikKICAgIHRyeToKICAgICAgICBwcmludCgi4o+zIMSQYW5nIHThuqNpICIgKyAiLCAiLmpvaW4oR09JKSArICIgLi4uIChraG/huqNuZyAxLjEgR0IpIikKICAgICAgICByID0gc3VicHJvY2Vzcy5ydW4oW3N5cy5leGVjdXRhYmxlLCAiLW0iLCAicGlwIiwgImRvd25sb2FkIiwgIi0tbm8tZGVwcyIsCiAgICAgICAgICAgICAgICAgICAgICAgICAgICAiLS1vbmx5LWJpbmFyeT06YWxsOiIsICItZCIsIHRtcF0gKyBHT0ksCiAgICAgICAgICAgICAgICAgICAgICAgICAgIGNhcHR1cmVfb3V0cHV0PVRydWUsIHRleHQ9VHJ1ZSkKICAgICAgICBpZiByLnJldHVybmNvZGUgIT0gMDoKICAgICAgICAgICAgcHJpbnQoIuKdjCBwaXAgZG93bmxvYWQgbOG7l2k6XG4iICsgKHIuc3RkZXJyIG9yIHIuc3Rkb3V0KVstMjAwMDpdKQogICAgICAgICAgICByZXR1cm4gMQoKICAgICAgICBzb19kbGwgPSAwCiAgICAgICAgdG9uZyA9IDAKICAgICAgICBmb3Igd2hsIGluIGdsb2IuZ2xvYihvcy5wYXRoLmpvaW4odG1wLCAiKi53aGwiKSk6CiAgICAgICAgICAgIHByaW50KCIgIOKAoiAiICsgb3MucGF0aC5iYXNlbmFtZSh3aGwpKQogICAgICAgICAgICB3aXRoIHppcGZpbGUuWmlwRmlsZSh3aGwpIGFzIHo6CiAgICAgICAgICAgICAgICBmb3IgdGVuIGluIHoubmFtZWxpc3QoKToKICAgICAgICAgICAgICAgICAgICBpZiAiL2Jpbi8iIG5vdCBpbiB0ZW4gb3Igbm90IHRlbi5sb3dlcigpLmVuZHN3aXRoKCIuZGxsIik6CiAgICAgICAgICAgICAgICAgICAgICAgIGNvbnRpbnVlCiAgICAgICAgICAgICAgICAgICAgcmEgPSBvcy5wYXRoLmpvaW4oZGljaCwgb3MucGF0aC5iYXNlbmFtZSh0ZW4pKQogICAgICAgICAgICAgICAgICAgIHdpdGggei5vcGVuKHRlbikgYXMgc3JjLCBvcGVuKHJhLCAid2IiKSBhcyBvdXQ6CiAgICAgICAgICAgICAgICAgICAgICAgIHNodXRpbC5jb3B5ZmlsZW9iaihzcmMsIG91dCkKICAgICAgICAgICAgICAgICAgICBzb19kbGwgKz0gMQogICAgICAgICAgICAgICAgICAgIHRvbmcgKz0gb3MucGF0aC5nZXRzaXplKHJhKQoKICAgICAgICBpZiBub3Qgc29fZGxsOgogICAgICAgICAgICBwcmludCgi4p2MIEtow7RuZyB0w6xtIHRo4bqleSBETEwgbsOgbyB0cm9uZyBnw7NpIHThuqNpIHbhu4EuIikKICAgICAgICAgICAgcmV0dXJuIDEKICAgICAgICBwcmludChmIuKchSDEkMOjIGNvcHkge3NvX2RsbH0gRExMICh7dG9uZyAvIDFlNjouMGZ9IE1CKSB2w6BvOiB7ZGljaH0iKQogICAgICAgIHByaW50KCIgICBN4bufIGzhuqFpIFZpZXRzdWJUb29sLCBjaOG7jW4gJ1Thu7EgxJHhu5luZyAoR1BVIG7hur91IGPDsyknIGhv4bq3YyAnR1BVIChDVURBKScuIikKICAgICAgICBwcmludCgiICAgTuG6v3UgduG6q24gYsOhbyBDUFU6IGRyaXZlciBOVklESUEgY+G6p24gYuG6o24gbeG7m2kgKENVREEgMTIuMisgLyBkcml2ZXIgNTM1KykuIikKICAgICAgICByZXR1cm4gMAogICAgZmluYWxseToKICAgICAgICBzaHV0aWwucm10cmVlKHRtcCwgaWdub3JlX2Vycm9ycz1UcnVlKQoKCmlmIF9fbmFtZV9fID09ICJfX21haW5fXyI6CiAgICBkaWNoID0gc3lzLmFyZ3ZbMV0gaWYgbGVuKHN5cy5hcmd2KSA+IDEgZWxzZSBvcy5wYXRoLmpvaW4oCiAgICAgICAgb3MucGF0aC5kaXJuYW1lKG9zLnBhdGguZGlybmFtZShvcy5wYXRoLmFic3BhdGgoX19maWxlX18pKSksICJjdWRhX2xpYnMiKQogICAgc3lzLmV4aXQodGFpKGRpY2gpKQo=" }
+          )
+          foreach ($f in $files) {
+            $target = Join-Path $proj $f.p
+            $need = $true
+            if (Test-Path $target) {
+              if (Select-String -Path $target -Pattern $f.m -SimpleMatch -Quiet) { $need = $false }
+              else { Write-Host ("File cu, thay bang ban moi: " + $f.p) }
+            }
+            if (-not $need) { continue }
+            $dir = Split-Path $target -Parent
+            if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+            [IO.File]::WriteAllBytes($target, [Convert]::FromBase64String($f.d))
+            if (-not (Select-String -Path $target -Pattern $f.m -SimpleMatch -Quiet)) {
+              throw ("Ghi file that bai hoac noi dung hong: " + $f.p)
+            }
+            Write-Host ("Da ghi: " + $f.p)
+          }
+
+          Add-Content -Path $env:GITHUB_ENV -Value ("PROJ=" + $proj)
+
+      - name: Cai Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: "**/requirements.txt"
+
+      - name: Cai thu vien
+        shell: pwsh
+        working-directory: ${{ env.PROJ }}
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install "pyinstaller>=6.10,<7"
+
+      - name: Tai model Whisper
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.include_model }}
+        shell: pwsh
+        working-directory: ${{ env.PROJ }}
+        run: |
+          $code = @(
+            'import os, sys',
+            'from huggingface_hub import snapshot_download',
+            'size = os.environ.get("MODEL_SIZE", "small")',
+            'dst = os.path.join(os.environ["PROJ"], "models", size)',
+            'os.makedirs(dst, exist_ok=True)',
+            'print("Tai Systran/faster-whisper-" + size + " -> " + dst)',
+            'snapshot_download(repo_id="Systran/faster-whisper-" + size, local_dir=dst, allow_patterns=["*.bin", "*.json", "*.txt", "*.md"])',
+            'need = os.path.join(dst, "model.bin")',
+            'if not os.path.isfile(need): sys.exit("Tai xong nhung thieu model.bin")',
+            'print("OK model: " + dst)'
+          )
+          Set-Content -Path "dl_model.py" -Value $code -Encoding utf8
+          python dl_model.py
+          if ($LASTEXITCODE -ne 0) { throw "Tai model Whisper that bai" }
+
+      - name: Tai thu vien CUDA (chi khi bundle_cuda)
+        if: ${{ inputs.bundle_cuda }}
+        shell: pwsh
+        working-directory: ${{ env.PROJ }}
+        run: |
+          pip install "nvidia-cublas-cu12" "nvidia-cudnn-cu12" "nvidia-cuda-runtime-cu12"
+          python -c "import glob,site,os; [print(p) for p in glob.glob(os.path.join(site.getsitepackages()[0],'nvidia','*','bin','*.dll'))]"
+
+      - name: Dong goi
+        shell: pwsh
+        working-directory: ${{ env.PROJ }}
+        run: |
+          pyinstaller VietsubTool.spec --noconfirm --clean
+          if (-not (Test-Path "dist\VietsubTool\VietsubTool.exe")) { throw "Khong thay VietsubTool.exe" }
+          if (-not (Test-Path "dist\VietsubTool\g4f_server.exe")) { throw "Khong thay g4f_server.exe" }
+          $mb = (Get-ChildItem dist\VietsubTool -Recurse | Measure-Object Length -Sum).Sum / 1MB
+          Write-Host ("Kich thuoc goi: {0:N0} MB" -f $mb)
+
+      - name: Kiem tra goi (import + model + GPU)
+        shell: pwsh
+        working-directory: ${{ env.PROJ }}
+        run: |
+          $dir = (Resolve-Path "dist\VietsubTool").Path
+          $log = Join-Path $dir "selftest.log"
+          if (Test-Path $log) { Remove-Item $log -Force }
+          $p = Start-Process -FilePath (Join-Path $dir "VietsubTool.exe") -ArgumentList "--selftest" -PassThru -Wait
+          Write-Host "exit code: $($p.ExitCode)"
+          if (-not (Test-Path $log)) { throw "Khong thay selftest.log - exe khong chay duoc (thieu DLL/import?)" }
+          Get-Content $log
+          if (Select-String -Path $log -Pattern "KET QUA: FAIL" -Quiet) { throw "Selftest FAIL - xem log o tren" }
+
+      - name: Thu bat g4f_server.exe
+        shell: pwsh
+        working-directory: ${{ env.PROJ }}
+        run: |
+          $p = Start-Process -FilePath "dist\VietsubTool\g4f_server.exe" `
+               -ArgumentList "--bind","127.0.0.1:8080","--no-gui" -PassThru `
+               -RedirectStandardOutput "g4f_ci.log" -RedirectStandardError "g4f_ci.err"
+          $ok = $false
+          for ($i = 0; $i -lt 30; $i++) {
+            Start-Sleep -Seconds 4
+            if ($p.HasExited) { break }
+            try {
+              $r = Invoke-WebRequest -Uri "http://127.0.0.1:8080/v1/models" -TimeoutSec 5 -UseBasicParsing
+              if ($r.StatusCode -eq 200) { $ok = $true; break }
+            } catch { }
+          }
+          if (-not $ok) {
+            Get-Content "g4f_ci.log" -ErrorAction SilentlyContinue
+            Get-Content "g4f_ci.err" -ErrorAction SilentlyContinue
+            Get-Content "dist\VietsubTool\g4f_server.log" -ErrorAction SilentlyContinue
+            throw "g4f_server.exe khong len duoc (thieu hidden import?)"
+          }
+          Write-Host "g4f_server OK"
+          Stop-Process -Id $p.Id -Force
+
+      - name: Dong goi artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: VietsubTool
+          path: ${{ env.PROJ }}/dist/VietsubTool
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
